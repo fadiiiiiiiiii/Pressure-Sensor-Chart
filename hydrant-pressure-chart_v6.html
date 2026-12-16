@@ -1,0 +1,912 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<!-- Hydrant Pressure Chart v6 (2026-12-16): Connect and Download open as panels on the page instead of pop-up windows (fix for iPhone); page errors are shown on the page. -->
+<!-- v5 (2026-12-07): Download data (CSV) and Download dips. -->
+<!-- v4 (2026-11-24): readings + difference at the cursor, drag handle on phones, High & low lines. Based on v2 (v3 zoom buttons dropped). -->
+<!-- v2 (2026-11-23): compare several hydrants on one chart -->
+<title>Hydrant Pressure Chart</title>
+<meta name="claude:search" content="A zoomable line chart of water pressure readings from hydrant monitors, read from an ArcGIS Online table. Pick one or more hydrants to compare their pressure lines, read values and differences at any moment, show high and low lines, and review a table of pressure dips. Readings and dips can be downloaded as CSV files. Similar to a pressure logger or SCADA trend viewer.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: an instrument panel. Hydrant chips, readout strip, one big zoomable trace, a log of pressure dips below. */
+:root{
+  --bg:#eef2f4; --surface:#ffffff; --ink:#13212b; --muted:#5a6a75; --line:#d6dee3;
+  --water:#0a6aa8; --band:rgba(10,106,168,.16); --dip:#c4382c; --ok:#1d7f55; --warn:#a86a00;
+  --chip:#e3ebf0;
+  /* one color per hydrant line (no red: red means a dip) */
+  --h0:#0a6aa8; --h1:#2b8a3e; --h2:#7048e8; --h3:#b7791f; --h4:#0c8599; --h5:#8f5b2e; --h6:#c2255c; --h7:#495057;
+  --f-display:"Barlow Semi Condensed","Arial Narrow",Arial,sans-serif;
+  --f-body:"Barlow","Segoe UI",Roboto,Arial,sans-serif;
+  --f-data:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0c141a; --surface:#131e26; --ink:#e2eaef; --muted:#8fa0ab; --line:#25333d;
+  --water:#57b2ee; --band:rgba(87,178,238,.20); --dip:#ff6d60; --ok:#4cc38a; --warn:#e3a43a;
+  --chip:#1c2a34;
+  --h0:#57b2ee; --h1:#51cf66; --h2:#9775fa; --h3:#f0b44c; --h4:#3bc9db; --h5:#c89a6c; --h6:#f783ac; --h7:#adb5bd;
+  color-scheme:dark }}
+:root[data-theme="dark"]{
+  --bg:#0c141a; --surface:#131e26; --ink:#e2eaef; --muted:#8fa0ab; --line:#25333d;
+  --water:#57b2ee; --band:rgba(87,178,238,.20); --dip:#ff6d60; --ok:#4cc38a; --warn:#e3a43a;
+  --chip:#1c2a34;
+  --h0:#57b2ee; --h1:#51cf66; --h2:#9775fa; --h3:#f0b44c; --h4:#3bc9db; --h5:#c89a6c; --h6:#f783ac; --h7:#adb5bd;
+  color-scheme:dark }
+[hidden]{display:none!important}
+html,body{background:var(--bg);color:var(--ink)}
+body{font-family:var(--f-body);font-size:15px;line-height:1.45;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:16px 32px}
+.wrap{max-width:1280px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.wrap>*{min-width:0}
+h1,h2{font-family:var(--f-display);font-weight:700;letter-spacing:.01em;margin:0;text-wrap:balance}
+h1{font-size:1.6rem}
+h2{font-size:1.15rem}
+.label{font-family:var(--f-display);font-weight:600;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.mono{font-family:var(--f-data);font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--water);outline-offset:2px}
+
+/* top bar */
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;justify-content:space-between}
+.top .left{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.status{display:inline-flex;align-items:center;gap:8px;font-size:.88rem;color:var(--muted)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--muted)}
+.dot.live{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}
+.dot.bad{background:var(--dip)}
+.dot.sample{background:var(--warn)}
+.btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:7px 12px;font-weight:600}
+.btn:hover{border-color:var(--water)}
+.btn.primary{background:var(--water);border-color:var(--water);color:var(--surface)}
+
+/* hydrant chips */
+.pick{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pick .label{margin-right:2px}
+.hchip{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--surface);
+  border-radius:999px;padding:5px 12px 5px 9px;font-family:var(--f-data);font-size:.88rem}
+.hchip .sw{width:12px;height:12px;border-radius:50%;border:2px solid var(--muted);background:transparent;flex:none}
+.hchip[aria-pressed="true"]{border-color:var(--c);background:color-mix(in srgb,var(--c) 12%,var(--surface))}
+.hchip[aria-pressed="true"] .sw{border-color:var(--c);background:var(--c)}
+.hchip:hover{border-color:var(--c,var(--water))}
+.pick .hint{margin-left:4px}
+
+/* readout strip */
+.readout{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 18px}
+.one{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 24px;align-items:end}
+.big{font-family:var(--f-data);font-size:2.6rem;font-weight:500;line-height:1;color:var(--water)}
+.big small{font-size:1rem;color:var(--muted);margin-left:4px}
+.stat .v{font-family:var(--f-data);font-size:1.35rem;font-variant-numeric:tabular-nums}
+.stat .s{font-size:.82rem;color:var(--muted)}
+.multi table{min-width:520px}
+.multi td.now{font-size:1.15rem;font-weight:500}
+.multi .sub{display:block;font-family:var(--f-body);font-size:.78rem;color:var(--muted)}
+.sw-inline{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:8px;vertical-align:0}
+
+/* chart card */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 12px 6px}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:2px 4px 8px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:transparent;padding:6px 11px;font-family:var(--f-display);font-weight:600;letter-spacing:.03em}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--water);color:var(--surface)}
+.hint{font-size:.82rem;color:var(--muted)}
+#chart{width:100%;height:clamp(320px,58vh,620px)}
+.btn.toggle[aria-pressed="true"]{background:var(--water);border-color:var(--water);color:var(--surface)}
+.cursor{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;min-height:2.6em;margin:0 4px 6px;padding:7px 12px;border-radius:8px;
+  background:var(--chip);font-family:var(--f-data);font-size:.86rem;font-variant-numeric:tabular-nums}
+.cursor .when{font-family:var(--f-body);font-weight:600}
+.cursor .diff{font-weight:600}
+.cursor .muted{color:var(--muted);font-family:var(--f-body)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.84rem;color:var(--muted);padding:4px 6px 8px}
+.legend i{display:inline-block;width:18px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+
+/* tables */
+.dips{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.dips header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;justify-content:space-between;margin-bottom:8px}
+.tablewrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:480px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-family:var(--f-display);font-weight:600;font-size:.8rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+td.num{font-family:var(--f-data);font-variant-numeric:tabular-nums}
+tr.row{cursor:pointer}
+tr.row:hover td{background:var(--chip)}
+.drop{color:var(--dip);font-weight:600}
+.empty{color:var(--muted);padding:10px 2px}
+
+/* banner + settings */
+.banner{border-radius:10px;padding:10px 14px;border:1px solid var(--line);background:var(--chip);font-size:.92rem}
+.banner.err{border-color:var(--dip);color:var(--ink)}
+.banner b{font-weight:600}
+.panel{border:2px solid var(--water);border-radius:14px;background:var(--surface);color:var(--ink);scroll-margin-top:12px}
+.panel .dlg{max-width:620px}
+.field input{font-size:16px;box-sizing:border-box}
+.dlg{padding:18px 20px;display:grid;gap:12px}
+.field{display:grid;gap:4px}
+.field input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--bg);width:100%;min-width:0}
+.note{font-size:.84rem;color:var(--muted)}
+.btn.small{padding:4px 10px;font-size:.82rem;font-family:var(--f-body);vertical-align:2px;margin-left:8px}
+.checks{display:flex;flex-wrap:wrap;gap:6px 16px}
+.opt{display:flex;align-items:center;gap:8px;font-size:.95rem;cursor:pointer}
+.opt input{width:18px;height:18px;margin:0;accent-color:var(--water)}
+.dlmsg{min-height:1.2em;font-size:.9rem}
+.dlmsg.err{color:var(--dip)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.ver{font-size:.75rem;color:var(--muted);text-align:right}
+@media (max-width:560px){.big{font-size:2.1rem} h1{font-size:1.35rem}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<div class="wrap">
+  <div class="top">
+    <div class="left">
+      <h1>Hydrant Pressure</h1>
+    </div>
+    <div class="left">
+      <span class="status"><span id="dot" class="dot sample"></span><span id="statusText">Sample data</span></span>
+      <button id="openSettings" class="btn">Connect to ArcGIS</button>
+    </div>
+  </div>
+
+<section class="panel" id="settings" aria-labelledby="setTitle" hidden>
+    <form class="dlg" id="setForm" method="dialog">
+      <h2 id="setTitle">Connect to ArcGIS Online</h2>
+      <p class="note">Use the read-only view of your Hydrant Pressure table and the "Pressure Chart Reader" credentials. These are saved only in this browser on this device.</p>
+      <div class="field"><label class="label" for="setUrl">View layer URL</label>
+        <input id="setUrl" placeholder="https://services2.arcgis.com/.../FeatureServer" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label class="label" for="setId">Client ID</label>
+        <input id="setId" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label class="label" for="setSecret">Client secret</label>
+        <input id="setSecret" type="password" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label class="label" for="setThr">Dip threshold (psi below normal)</label>
+        <input id="setThr" type="number" min="1" max="50" step="0.5" value="3"></div>
+      <div class="actions">
+        <button type="button" class="btn" id="forget">Forget and show sample</button>
+        <button type="button" class="btn" id="cancelSet">Cancel</button>
+        <button type="submit" class="btn primary" id="saveSet">Save and connect</button>
+      </div>
+    </form>
+  </section>
+
+  <div class="pick" id="pick" aria-label="Hydrants to show">
+    <span class="label">Hydrants</span>
+    <span id="chips" style="display:contents"></span>
+    <span class="hint" id="pickHint">Tap to add or remove from the chart</span>
+  </div>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <section class="readout" aria-label="Current readings">
+    <div class="one" id="readOne">
+      <div>
+        <div class="label">Current pressure</div>
+        <div class="big"><span id="nowPsi">--</span><small>psi</small></div>
+        <div class="hint" id="nowTime">&nbsp;</div>
+      </div>
+      <div class="stat"><div class="label">Lowest in view</div><div class="v" id="minV">--</div><div class="s" id="minT">&nbsp;</div></div>
+      <div class="stat"><div class="label">Highest in view</div><div class="v" id="maxV">--</div><div class="s" id="maxT">&nbsp;</div></div>
+      <div class="stat"><div class="label">Average in view</div><div class="v" id="avgV">--</div><div class="s" id="cntV">&nbsp;</div></div>
+    </div>
+    <div class="multi tablewrap" id="readMulti" hidden>
+      <table>
+        <thead><tr><th>Hydrant</th><th>Now</th><th>Lowest in view</th><th>Highest in view</th><th>Average in view</th></tr></thead>
+        <tbody id="multiRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" aria-label="Pressure chart">
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Time range" id="ranges">
+        <button data-h="1">1H</button><button data-h="6">6H</button><button data-h="24" aria-pressed="true">24H</button><button data-h="168">7D</button><button data-h="720">30D</button><button data-h="0">ALL</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span class="hint" id="zoomHint">Scroll or pinch to zoom · drag to pan · double-click to reset</span>
+        <button class="btn toggle" id="hlToggle" aria-pressed="false">High &amp; low</button>
+        <button class="btn" id="resetZoom">Reset zoom</button>
+        <button class="btn" id="dlBtn">Download data</button>
+      </div>
+    </div>
+    <section class="panel" id="dlDlg" aria-labelledby="dlTitle" hidden>
+      <form class="dlg" id="dlForm" method="dialog">
+        <h2 id="dlTitle">Download data</h2>
+        <div class="field"><span class="label">Hydrants</span><div class="checks" id="dlHyd"></div></div>
+        <div class="field"><span class="label">Time</span>
+          <label class="opt"><input type="radio" name="dlRange" value="view" checked><span id="dlViewTxt">What's on the chart now</span></label>
+          <label class="opt"><input type="radio" name="dlRange" value="all"><span id="dlAllTxt">Everything loaded</span></label>
+        </div>
+        <p class="note" id="dlCount">&nbsp;</p>
+        <p class="note">Saves a CSV file that opens in Excel: one row per reading with hydrant, local time, UTC time, and average, high and low psi.</p>
+        <p class="dlmsg" id="dlMsg" role="status"></p>
+        <div class="actions">
+          <button type="button" class="btn" id="dlCancel">Close</button>
+          <button type="submit" class="btn primary" id="dlGo">Download</button>
+        </div>
+      </form>
+    </section>
+    <div class="cursor" id="cursorRead" aria-live="off"></div>
+    <div id="chart" role="img" aria-label="Pressure over time for the selected hydrants"></div>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <section class="dips" aria-label="Pressure dips">
+    <header>
+      <h2>Pressure dips <button class="btn small" id="dlDips">Download dips</button></h2>
+      <span class="hint">Readings that fell <span id="thrLabel">3</span> psi or more below the running level. Click a row to zoom to it.</span>
+    </header>
+    <div class="tablewrap">
+      <table>
+        <thead><tr id="dipHead"></tr></thead>
+        <tbody id="dipRows"></tbody>
+      </table>
+    </div>
+  </section>
+  <div class="ver">Chart v6</div>
+</div>
+
+
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
+<script>
+window.addEventListener('error', e => {
+  try { const b = document.getElementById('banner'); b.hidden = false; b.className = 'banner err';
+        b.textContent = 'Page error: ' + (e.message || 'unknown') + '. Please send a screenshot of this message.'; } catch(x){}
+});
+</script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const HOUR = 3600e3, GAP_MS = 45e3, BINS_TARGET = 1400, MAX_SELECTED = 8;
+  const store = { get(k){ try{return localStorage.getItem(k)}catch(e){return null} },
+                  set(k,v){ try{localStorage.setItem(k,v)}catch(e){} },
+                  del(k){ try{localStorage.removeItem(k)}catch(e){} } };
+
+  // ---------- state ----------
+  let cfg = { url: store.get('hp_url')||'', id: store.get('hp_id')||'', secret: store.get('hp_secret')||'',
+              thr: parseFloat(store.get('hp_thr')||'3') || 3 };
+  let mode = 'sample';            // 'sample' | 'live'
+  let rangeH = 24;                // 0 = all
+  // one entry per hydrant: sorted readings, how far back they are loaded, dips
+  const DS = new Map();           // id -> {id, T, A, H, L, loadedFrom, dips, color}
+  let allIds = [];                // every hydrant in the table
+  let selected = [];              // hydrants shown on the chart (in color order)
+  let hasHydrantField = true;
+  let token = null, tokenExp = 0, layerInfo = null, tzBuffer = 0;
+  let view = [0, 0];              // visible window [t0,t1]
+  let axis = [0, 0];              // full axis extent
+  let refreshTimer = null, lastOk = 0;
+  let showHL = store.get('hp_hl') === '1';   // draw high and low lines
+
+  function ds(id){
+    if(!DS.has(id)) DS.set(id, {id, T:[], A:[], H:[], L:[], loadedFrom:Infinity, dips:[], color:0});
+    return DS.get(id);
+  }
+  function resetData(){ DS.clear(); }
+
+  // ---------- helpers ----------
+  const fmtPsi = v => (v==null||isNaN(v)) ? '--' : v.toFixed(1);
+  const fmtTime = t => new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'});
+  const fmtShort = t => new Date(t).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+  const fmtDur = ms => { const s=Math.round(ms/1000); if(s<60) return s+' s'; const m=Math.floor(s/60), r=s%60; return m<60 ? (m+' min'+(r?' '+r+' s':'')) : (Math.floor(m/60)+' h '+(m%60)+' min'); };
+  const ago = t => { const s=Math.round((Date.now()-t)/1000); return s<90? s+' s ago' : s<5400? Math.round(s/60)+' min ago' : Math.round(s/3600)+' h ago'; };
+  function lowerBound(arr, x){ let lo=0, hi=arr.length; while(lo<hi){ const m=(lo+hi)>>1; if(arr[m]<x) lo=m+1; else hi=m; } return lo; }
+  function css(name){ return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  const colorOf = id => css('--h'+(ds(id).color % 8));
+  const nameOf = id => id === '' ? 'All readings' : id;
+  function escapeHtml(s){ return String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+  function showBanner(html, err){ const b=$('banner'); b.innerHTML=html; b.className='banner'+(err?' err':''); b.hidden=false; }
+  function hideBanner(){ $('banner').hidden=true; }
+  function setStatus(kind, text){ $('dot').className='dot '+kind; $('statusText').textContent=text; }
+
+  // ---------- sample data (shown until connected) ----------
+  function makeSample(){
+    resetData();
+    const ids = ['HYD-001','HYD-014','HYD-027'];
+    const bases = [60.2, 72.5, 54.8];
+    const end = Math.floor(Date.now()/10000)*10000, start = end - 72*HOUR;
+    const shared = [[end-2.5*HOUR,9],[end-13*HOUR,11],[end-49*HOUR,8]];   // felt across the system
+    ids.forEach((id, n) => {
+      const d = ds(id); let seed = 7 + n*101;
+      const rnd = () => (seed = (seed*16807)%2147483647)/2147483647;
+      const own = n===0 ? [[end-5.1*HOUR,6],[end-30*HOUR,7]] : n===1 ? [[end-20*HOUR,5]] : [[end-8*HOUR,7],[end-61*HOUR,5]];
+      const events = shared.map(([t,s])=>[t+n*20000, s*(1-n*0.25)]).concat(own);
+      for(let t=start; t<=end; t+=10000){
+        const hour = new Date(t).getHours()+new Date(t).getMinutes()/60;
+        let base = bases[n] - 1.6*Math.sin((hour-5)/24*2*Math.PI) - (hour>6&&hour<9?1.2:0) - (hour>17&&hour<21?1.0:0);
+        for(const [et,dd] of events){ const dt=t-et; if(dt>=0 && dt<40000) base -= dd*(1-dt/40000); }
+        const avg = base + (rnd()-.5)*.5, hi = avg + .1 + rnd()*.4, lo = avg - .1 - rnd()*.4 - (rnd()<.01?1.5:0);
+        d.T.push(t); d.A.push(+avg.toFixed(1)); d.H.push(+hi.toFixed(1)); d.L.push(+lo.toFixed(1));
+      }
+      d.loadedFrom = -Infinity;
+    });
+    allIds = ids;
+  }
+
+  // ---------- ArcGIS ----------
+  function layerUrl(){ let u = cfg.url.trim().replace(/\/+$/,'').split('?')[0]; if(/FeatureServer$/i.test(u)) u += '/0'; return u; }
+  async function post(url, params){
+    const body = new URLSearchParams(params);
+    let res;
+    try { res = await fetch(url, {method:'POST', body}); }
+    catch(e){ throw new Error("Couldn't reach ArcGIS. Check your internet connection and the layer URL."); }
+    let json; try { json = await res.json(); } catch(e){ throw new Error('ArcGIS sent an unexpected reply (HTTP '+res.status+'). Check the layer URL.'); }
+    if(json.error){ const e=new Error(json.error.message || json.error.error_description || 'ArcGIS error'); e.code=json.error.code; throw e; }
+    return json;
+  }
+  async function getToken(force){
+    if(!force && token && Date.now() < tokenExp - 5*60e3) return token;
+    let j;
+    try {
+      j = await post('https://www.arcgis.com/sharing/rest/oauth2/token',
+        {client_id:cfg.id.trim(), client_secret:cfg.secret.trim(), grant_type:'client_credentials', expiration:'120', f:'json'});
+    } catch(e){ throw new Error('Sign-in failed: '+e.message+' Check the Client ID and Client secret.'); }
+    if(!j.access_token) throw new Error('Sign-in failed. Check the Client ID and Client secret.');
+    token = j.access_token; tokenExp = Date.now() + (j.expires_in||7200)*1000;
+    return token;
+  }
+  async function api(path, params){
+    for(let attempt=0; attempt<2; attempt++){
+      const tk = await getToken(attempt>0);
+      try { return await post(layerUrl()+path, Object.assign({f:'json', token:tk}, params)); }
+      catch(e){ if((e.code===498||e.code===499) && attempt===0) continue;
+                if(e.code===403||e.code===400&&/permission/i.test(e.message)) throw new Error('No permission to read this layer. Give the credentials item access to the view layer.');
+                throw e; }
+    }
+  }
+  const sqlTime = t => { const d=new Date(t); const p=n=>String(n).padStart(2,'0');
+    return "TIMESTAMP '"+d.getUTCFullYear()+'-'+p(d.getUTCMonth()+1)+'-'+p(d.getUTCDate())+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes())+':'+p(d.getUTCSeconds())+"'"; };
+  const hydrantSql = id => hasHydrantField ? " AND hydrant_id = '"+id.replace(/'/g,"''")+"'" : '';
+
+  async function fetchRows(where, label){
+    const pageSize = (layerInfo && (layerInfo.standardMaxRecordCount || layerInfo.maxRecordCount)) || 2000;
+    const cnt = await api('/query', {where, returnCountOnly:'true'});
+    const total = cnt.count || 0, out = [];
+    const offsets = []; for(let o=0;o<total;o+=pageSize) offsets.push(o);
+    let i = 0;
+    async function worker(){
+      while(i < offsets.length){
+        const off = offsets[i++];
+        const j = await api('/query', {where, outFields:'reading_time,psi_avg,psi_high,psi_low', orderByFields:'reading_time ASC',
+          returnGeometry:'false', resultOffset:String(off), resultRecordCount:String(pageSize), resultType:'standard'});
+        for(const f of (j.features||[])){ const a=f.attributes; if(a.reading_time!=null && a.psi_avg!=null) out.push([a.reading_time, a.psi_avg, a.psi_high ?? a.psi_avg, a.psi_low ?? a.psi_avg]); }
+        setStatus('live', 'Loading '+label+'… '+out.length.toLocaleString()+' of '+total.toLocaleString());
+      }
+    }
+    await Promise.all([worker(),worker(),worker(),worker()]);
+    out.sort((x,y)=>x[0]-y[0]);
+    return out;
+  }
+  function merge(d, rows){
+    if(!rows.length) return;
+    const all = []; for(let k=0;k<d.T.length;k++) all.push([d.T[k],d.A[k],d.H[k],d.L[k]]);
+    const seen = new Set(d.T); for(const r of rows) if(!seen.has(r[0])){ all.push(r); seen.add(r[0]); }
+    all.sort((x,y)=>x[0]-y[0]);
+    d.T=all.map(r=>r[0]); d.A=all.map(r=>r[1]); d.H=all.map(r=>r[2]); d.L=all.map(r=>r[3]);
+  }
+
+  async function connect(){
+    clearInterval(refreshTimer);
+    mode = 'live'; resetData(); token=null; layerInfo=null;
+    setStatus('live','Connecting…'); hideBanner();
+    try {
+      layerInfo = await api('', {});
+      const tref = layerInfo.dateFieldsTimeReference;
+      tzBuffer = (tref && tref.timeZone && !/^(UTC|Coordinated Universal Time)$/i.test(tref.timeZone)) ? 14*HOUR : 0;
+      const fields = (layerInfo.fields||[]).map(f=>f.name.toLowerCase());
+      for(const need of ['reading_time','psi_avg']) if(!fields.includes(need)) throw new Error('This layer has no "'+need+'" field. Check that the URL points to the Hydrant Pressure view.');
+      hasHydrantField = fields.includes('hydrant_id');
+      if(hasHydrantField){
+        const d = await api('/query', {where:'1=1', outFields:'hydrant_id', returnDistinctValues:'true', returnGeometry:'false', orderByFields:'hydrant_id'});
+        allIds = (d.features||[]).map(f=>f.attributes.hydrant_id).filter(v=>v!=null && v!=='');
+      } else allIds = [''];
+      if(!allIds.length) allIds = [''];
+      selected = rememberedSelection();
+      renderChips();
+      await ensureRange(rangeH);
+      setRange(rangeH);
+      lastOk = Date.now(); updateStatus();
+      refreshTimer = setInterval(refresh, 60e3);
+    } catch(e){
+      setStatus('bad','Not connected');
+      showBanner('<b>Couldn\'t load your readings.</b> '+escapeHtml(e.message)+' Showing sample data instead.', true);
+      useSample();
+    }
+  }
+  function rememberedSelection(){
+    let list = [];
+    try { list = JSON.parse(store.get('hp_hydrants')||'[]'); } catch(e){ list = []; }
+    if(!Array.isArray(list) || !list.length){ const one = store.get('hp_hydrant'); list = one ? [one] : []; }
+    list = list.filter(id => allIds.includes(id)).slice(0, MAX_SELECTED);
+    if(!list.length) list = [allIds[0]];
+    list.forEach((id, n) => ds(id).color = n);
+    return list;
+  }
+  function saveSelection(){ if(mode==='live') store.set('hp_hydrants', JSON.stringify(selected)); }
+
+  async function ensureRangeFor(d, h){
+    if(mode!=='live') return;
+    const want = h ? Date.now()-h*HOUR : -Infinity;
+    if(want >= d.loadedFrom) return;
+    let where = (want===-Infinity) ? '1=1' : 'reading_time >= '+sqlTime(want - tzBuffer);
+    if(d.loadedFrom !== Infinity) where += ' AND reading_time < '+sqlTime(d.loadedFrom + tzBuffer);
+    where += hydrantSql(d.id);
+    const rows = await fetchRows(where, nameOf(d.id));
+    merge(d, rows);
+    d.loadedFrom = want;
+  }
+  async function ensureRange(h){ for(const id of selected) await ensureRangeFor(ds(id), h); }
+  async function refreshFor(d){
+    const last = d.T.length ? d.T[d.T.length-1] : Date.now()-HOUR;
+    const rows = await fetchRows('reading_time > '+sqlTime(last - tzBuffer)+hydrantSql(d.id), nameOf(d.id));
+    const fresh = rows.filter(r=>r[0]>last);
+    if(fresh.length) merge(d, fresh);
+    d.fresh = Date.now();
+  }
+  async function refresh(){
+    if(mode!=='live') return;
+    try {
+      for(const id of selected) await refreshFor(ds(id));
+      const atEnd = view[1] >= axis[1]-1000, w = view[1]-view[0];
+      if(rangeH) axis=[Date.now()-rangeH*HOUR, Date.now()];
+      else axis=[earliest(), Math.max(latest(), Date.now())];
+      if(atEnd) view=[Math.max(axis[0],axis[1]-w), axis[1]];
+      lastOk = Date.now(); hideBanner(); findDips(); draw(true);
+    } catch(e){
+      setStatus('bad','Update failed');
+      showBanner('<b>Live update failed.</b> '+escapeHtml(e.message)+' It will try again in a minute.', true);
+    }
+    updateStatus();
+  }
+  function updateStatus(){
+    if(mode!=='live') return;
+    if(Date.now()-lastOk < 150e3) setStatus('live', 'Live · updated '+ago(lastOk));
+  }
+  setInterval(updateStatus, 15e3);
+  function useSample(){
+    mode='sample'; hasHydrantField = true; makeSample();
+    selected = allIds.slice(0, 2); selected.forEach((id,n)=>ds(id).color=n); ds(allIds[2]).color = 2;
+    renderChips(); setRange(rangeH);
+  }
+  function earliest(){ let m=Infinity; for(const id of selected){ const d=ds(id); if(d.T.length && d.T[0]<m) m=d.T[0]; } return m===Infinity ? Date.now()-HOUR : m; }
+  function latest(){ let m=-Infinity; for(const id of selected){ const d=ds(id); if(d.T.length && d.T[d.T.length-1]>m) m=d.T[d.T.length-1]; } return m===-Infinity ? Date.now() : m; }
+
+  // ---------- hydrant chips ----------
+  function renderChips(){
+    const box = $('chips'); box.innerHTML='';
+    const show = hasHydrantField && !(allIds.length===1 && allIds[0]==='');
+    $('pick').hidden = !show;
+    if(!show) return;
+    $('pickHint').textContent = allIds.length>1 ? 'Tap to add or remove from the chart' : '';
+    for(const id of allIds){
+      const b = document.createElement('button');
+      b.className='hchip'; b.type='button';
+      const on = selected.includes(id);
+      b.setAttribute('aria-pressed', String(on));
+      if(on) b.style.setProperty('--c', colorOf(id));
+      b.innerHTML = '<span class="sw"></span>'+escapeHtml(id);
+      b.addEventListener('click', () => toggleHydrant(id));
+      box.appendChild(b);
+    }
+  }
+  function freeColor(){
+    const used = new Set(selected.map(id=>ds(id).color % 8));
+    for(let c=0;c<8;c++) if(!used.has(c)) return c;
+    return 0;
+  }
+  async function toggleHydrant(id){
+    if(selected.includes(id)){
+      if(selected.length===1){ showBanner('At least one hydrant stays on the chart. Pick another one first, then remove this one.'); setTimeout(hideBanner, 4000); return; }
+      selected = selected.filter(x=>x!==id);
+    } else {
+      if(selected.length >= MAX_SELECTED){ showBanner('Up to '+MAX_SELECTED+' hydrants can be shown at once. Remove one first.'); setTimeout(hideBanner, 4000); return; }
+      ds(id).color = freeColor();
+      selected = selected.concat(id);
+      if(mode==='live'){
+        try {
+          await ensureRangeFor(ds(id), rangeH);
+          if(ds(id).loadedFrom !== Infinity && (!ds(id).fresh || Date.now()-ds(id).fresh > 50e3)) await refreshFor(ds(id));
+          lastOk = Date.now(); updateStatus();
+        } catch(err){ showBanner('<b>Couldn\'t load '+escapeHtml(id)+'.</b> '+escapeHtml(err.message), true); setStatus('bad','Load failed'); }
+      }
+    }
+    saveSelection(); renderChips();
+    if(rangeH===0) axis=[earliest(), Math.max(latest(), mode==='sample'?latest():Date.now())];
+    findDips(); draw(true);
+  }
+
+  // ---------- dips ----------
+  function findDipsFor(d){
+    const {T,A,L} = d; d.dips = []; if(!T.length) return;
+    let base = A[0], inDip = null;
+    for(let k=0;k<T.length;k++){
+      if(k>0 && T[k]-T[k-1] > 10*60e3){ base = A[k]; inDip = null; }
+      const low = L[k];
+      if(!inDip){
+        if(low < base - cfg.thr){ inDip = {id:d.id, start:T[k], end:T[k], min:low, minT:T[k], base}; }
+        else base = base + 0.05*(A[k]-base);
+      } else {
+        if(low < inDip.min){ inDip.min = low; inDip.minT = T[k]; }
+        if(low >= base - cfg.thr/2){ inDip.end = T[k]; d.dips.push(inDip); inDip = null; base = base + 0.05*(A[k]-base); }
+        else inDip.end = T[k];
+      }
+    }
+    if(inDip) d.dips.push(inDip);
+  }
+  function findDips(){ for(const id of selected) findDipsFor(ds(id)); }
+  function renderDips(){
+    const multi = selected.length>1;
+    $('dipHead').innerHTML = (multi?'<th>Hydrant</th>':'')+'<th>Started</th><th>Lowest</th><th>Drop</th><th>Lasted</th><th>Normal level</th>';
+    const rows = $('dipRows'); rows.innerHTML='';
+    $('thrLabel').textContent = cfg.thr;
+    let list = [];
+    for(const id of selected) for(const d of ds(id).dips) if(d.end>=axis[0] && d.start<=axis[1]) list.push(d);
+    list.sort((a,b)=>b.start-a.start); list = list.slice(0,150);
+    if(!list.length){ rows.innerHTML='<tr><td colspan="6" class="empty">No dips in this time range.</td></tr>'; return; }
+    for(const d of list){
+      const tr=document.createElement('tr'); tr.className='row'; tr.tabIndex=0;
+      tr.innerHTML=(multi?'<td><span class="sw-inline" style="background:'+colorOf(d.id)+'"></span>'+escapeHtml(nameOf(d.id))+'</td>':'')+
+        '<td>'+fmtTime(d.start)+'</td><td class="num drop">'+fmtPsi(d.min)+' psi</td><td class="num">−'+(d.base-d.min).toFixed(1)+' psi</td><td class="num">'+fmtDur(Math.max(10000,d.end-d.start+10000))+'</td><td class="num">'+fmtPsi(d.base)+' psi</td>';
+      const go=()=>{ const pad=Math.max(5*60e3,(d.end-d.start)*3); zoomTo(d.start-pad, d.end+pad); document.getElementById('chart').scrollIntoView({behavior:'smooth',block:'center'}); };
+      tr.addEventListener('click',go); tr.addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); go(); }});
+      rows.appendChild(tr);
+    }
+  }
+
+  // ---------- chart ----------
+  const chart = echarts.init($('chart'), null, {renderer:'canvas'});
+  const TOUCH = (() => { try { return matchMedia('(pointer: coarse)').matches; } catch(e){ return false; } })();
+  if(TOUCH) $('zoomHint').textContent = 'Pinch to zoom · drag to pan · drag the round handle to read values';
+  const sgn = v => (v>0?'+':v<0?'−':'±')+Math.abs(v).toFixed(1);
+  // nearest drawn point of each selected hydrant at time t
+  function valuesAt(t){
+    const out = [];
+    for(const id of selected){
+      const b = binned.get(id); if(!b || !b.t.length) continue;
+      let k = lowerBound(b.t, t);
+      if(k>=b.t.length) k = b.t.length-1;
+      if(k>0 && Math.abs(b.t[k-1]-t) < Math.abs(b.t[k]-t)) k--;
+      const tol = Math.max(GAP_MS, (view[1]-view[0])/200);
+      const ok = b.a[k]!=null && Math.abs(b.t[k]-t) <= tol;
+      out.push({id, t:b.t[k], a: ok?b.a[k]:null, h: ok?b.h[k]:null, l: ok?b.l[k]:null, n: ok?b.n[k]:0});
+    }
+    return out;
+  }
+  function diffText(vals){
+    const have = vals.filter(v=>v.a!=null);
+    if(have.length<2) return [];
+    const ref = have[0], lines = [];
+    if(have.length===2){
+      const o = have[1], d = o.a-ref.a;
+      const higher = d>0 ? o.id : ref.id;
+      lines.push(Math.abs(d)<0.05 ? 'No difference' : nameOf(higher)+' is '+Math.abs(d).toFixed(1)+' psi higher');
+    } else {
+      for(const o of have.slice(1)) lines.push(nameOf(o.id)+' '+sgn(o.a-ref.a)+' psi vs '+nameOf(ref.id));
+    }
+    return lines;
+  }
+  function cursorIdle(){
+    $('cursorRead').innerHTML = '<span class="muted">'+(TOUCH ? 'Drag the round handle under the chart to read the values at any time.'
+      : 'Point at the chart to read the values at any time.')+'</span>';
+  }
+  function showCursor(t){
+    const vals = valuesAt(t);
+    if(!vals.length){ cursorIdle(); return; }
+    let html = '<span class="when">'+fmtTime(t)+'</span>';
+    for(const v of vals){
+      html += '<span><span class="sw-inline" style="background:'+colorOf(v.id)+'"></span>'+
+        (selected.length>1 ? escapeHtml(nameOf(v.id))+' ' : '')+
+        (v.a==null ? '—' : fmtPsi(v.a)+' psi'+(showHL ? ' <span class="muted">(H '+fmtPsi(v.h)+' · L '+fmtPsi(v.l)+')</span>' : ''))+'</span>';
+    }
+    for(const d of diffText(vals)) html += '<span class="diff">'+escapeHtml(d)+'</span>';
+    $('cursorRead').innerHTML = html;
+  }
+  chart.on('updateAxisPointer', e => {
+    const ax = (e.axesInfo||[]).find(a=>a.axisDim==='x');
+    if(ax && ax.value!=null) showCursor(ax.value);
+  });
+  chart.getZr().on('globalout', () => { if(!TOUCH) cursorIdle(); });
+  let binned = new Map();         // id -> {t,a,h,l,n}
+  function bin(d,t0,t1){
+    const {T,A,H,L} = d;
+    const i0=Math.max(0,lowerBound(T,t0)-1), i1=Math.min(T.length,lowerBound(T,t1)+1);
+    const n=i1-i0, out={t:[],a:[],h:[],l:[],n:[]};
+    if(n<=0) return out;
+    const target = Math.max(300, Math.round(BINS_TARGET / Math.sqrt(selected.length)));
+    if(n <= target*1.3){
+      for(let k=i0;k<i1;k++){
+        if(k>i0 && T[k]-T[k-1] > GAP_MS){ out.t.push(T[k-1]+1); out.a.push(null); out.h.push(null); out.l.push(null); out.n.push(0); }
+        out.t.push(T[k]); out.a.push(A[k]); out.h.push(H[k]); out.l.push(L[k]); out.n.push(1);
+      }
+      return out;
+    }
+    const w=(t1-t0)/target; let k=i0;
+    for(let b=0;b<target;b++){
+      const bs=t0+b*w, be=bs+w; let s=0,c=0,hi=-Infinity,lo=Infinity;
+      while(k<i1 && T[k]<be){ if(T[k]>=bs){ s+=A[k]; c++; if(H[k]>hi)hi=H[k]; if(L[k]<lo)lo=L[k]; } k++; }
+      out.t.push(bs+w/2);
+      if(c){ out.a.push(+(s/c).toFixed(2)); out.h.push(hi); out.l.push(lo); out.n.push(c); }
+      else { out.a.push(null); out.h.push(null); out.l.push(null); out.n.push(0); }
+    }
+    return out;
+  }
+  function statsFor(d){
+    const {T,A,H,L} = d;
+    const i0=lowerBound(T,view[0]), i1=lowerBound(T,view[1]+1);
+    let mn=Infinity,mnT=0,mx=-Infinity,mxT=0,s=0,c=0;
+    for(let k=i0;k<i1;k++){ if(L[k]<mn){mn=L[k];mnT=T[k];} if(H[k]>mx){mx=H[k];mxT=T[k];} s+=A[k]; c++; }
+    const k = T.length-1;
+    return {c, mn, mnT, mx, mxT, avg: c? s/c : null, now: k>=0 ? {a:A[k], h:H[k], l:L[k], t:T[k]} : null};
+  }
+  function stats(){
+    const multi = selected.length>1;
+    $('readOne').hidden = multi; $('readMulti').hidden = !multi;
+    if(!multi){
+      const st = statsFor(ds(selected[0])), c = st.c;
+      $('minV').textContent = c? fmtPsi(st.mn)+' psi':'--'; $('minT').textContent = c? fmtTime(st.mnT):'No readings';
+      $('maxV').textContent = c? fmtPsi(st.mx)+' psi':'--'; $('maxT').textContent = c? fmtTime(st.mxT):' ';
+      $('avgV').textContent = c? fmtPsi(st.avg)+' psi':'--'; $('cntV').textContent = c? c.toLocaleString()+' readings':' ';
+      if(st.now){ $('nowPsi').textContent=fmtPsi(st.now.a); $('nowTime').textContent='Low '+fmtPsi(st.now.l)+' · high '+fmtPsi(st.now.h)+' · '+fmtTime(st.now.t); }
+      else { $('nowPsi').textContent='--'; $('nowTime').textContent='No readings yet'; }
+      $('nowPsi').parentElement.style.color = colorOf(selected[0]);
+      return;
+    }
+    const rows = $('multiRows'); rows.innerHTML='';
+    for(const id of selected){
+      const st = statsFor(ds(id)), c = st.c;
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td><span class="sw-inline" style="background:'+colorOf(id)+'"></span><span class="mono">'+escapeHtml(nameOf(id))+'</span></td>'+
+        '<td class="num now">'+(st.now? fmtPsi(st.now.a)+' psi<span class="sub">'+fmtTime(st.now.t)+'</span>' : '--')+'</td>'+
+        '<td class="num">'+(c? fmtPsi(st.mn)+' psi<span class="sub">'+fmtTime(st.mnT)+'</span>' : '--')+'</td>'+
+        '<td class="num">'+(c? fmtPsi(st.mx)+' psi<span class="sub">'+fmtTime(st.mxT)+'</span>' : '--')+'</td>'+
+        '<td class="num">'+(c? fmtPsi(st.avg)+' psi<span class="sub">'+c.toLocaleString()+' readings</span>' : '--')+'</td>';
+      rows.appendChild(tr);
+    }
+  }
+  function renderLegend(){
+    const multi = selected.length>1;
+    if(showHL){
+      $('legend').innerHTML = selected.map(id=>'<span><i style="background:'+colorOf(id)+'"></i>'+escapeHtml(nameOf(id))+' average</span>').join('')+
+        '<span>- - - high &nbsp; · · · low (same color)</span><span><i style="background:var(--dip)"></i>Pressure dip</span>';
+      return;
+    }
+    if(!multi){
+      $('legend').innerHTML = '<span><i style="background:'+colorOf(selected[0])+'"></i>Average psi</span>'+
+        '<span><i style="background:color-mix(in srgb,'+colorOf(selected[0])+' 18%,transparent)"></i>Low to high range</span>'+
+        '<span><i style="background:var(--dip)"></i>Pressure dip</span>';
+    } else {
+      $('legend').innerHTML = selected.map(id=>'<span><i style="background:'+colorOf(id)+'"></i>'+escapeHtml(nameOf(id))+' average</span>').join('')+
+        '<span><i style="background:var(--dip)"></i>Pressure dip</span>'+
+        '<span>High/low band shows when one hydrant is selected</span>';
+    }
+  }
+  function draw(keepZoom){
+    const multi = selected.length>1;
+    const dip=css('--dip'), ink=css('--ink'), muted=css('--muted'), line=css('--line'), surface=css('--surface'), water=css('--water');
+    const series = [];
+    binned = new Map();
+    for(const id of selected){
+      const d = ds(id), b = bin(d, view[0], view[1]); binned.set(id, b);
+      const col = colorOf(id);
+      if(!multi && !showHL){
+        series.push({id:'low:'+id, type:'line', data:b.t.map((t,k)=>[t, b.l[k]]), stack:'band:'+id, symbol:'none', lineStyle:{width:0}, silent:true, connectNulls:false, tooltip:{show:false}});
+        series.push({id:'range:'+id, type:'line', data:b.t.map((t,k)=>[t, b.h[k]==null? null : +(b.h[k]-b.l[k]).toFixed(2)]), stack:'band:'+id, symbol:'none', lineStyle:{width:0},
+          areaStyle:{color: echarts.color.modifyAlpha(col, .18)}, silent:true, connectNulls:false, tooltip:{show:false}});
+      }
+      if(showHL){
+        series.push({id:'hi:'+id, type:'line', data:b.t.map((t,k)=>[t, b.h[k]]), symbol:'none', silent:true, connectNulls:false, tooltip:{show:false},
+          lineStyle:{width:1, type:'dashed', color:col, opacity:.75}});
+        series.push({id:'lo:'+id, type:'line', data:b.t.map((t,k)=>[t, b.l[k]]), symbol:'none', silent:true, connectNulls:false, tooltip:{show:false},
+          lineStyle:{width:1, type:'dotted', color:col, opacity:.9}});
+      }
+      series.push({id:'avg:'+id, name:nameOf(id), type:'line', data:b.t.map((t,k)=>[t, b.a[k]]), symbol: b.t.length<240 ? 'circle':'none', symbolSize:4,
+        showSymbol: b.t.length<240, lineStyle:{width: multi?1.6:1.8, color:col}, itemStyle:{color:col}, connectNulls:false});
+      series.push({id:'dips:'+id, type:'scatter', data:d.dips.filter(x=>x.minT>=view[0]&&x.minT<=view[1]).map(x=>[x.minT, x.min]),
+        symbol:'triangle', symbolRotate:180, symbolSize:11, itemStyle:{color:dip, borderColor: multi? col : 'transparent', borderWidth: multi? 1.5 : 0}, z:5, tooltip:{show:false}});
+    }
+    const pct = v => axis[1]>axis[0] ? (v-axis[0])/(axis[1]-axis[0])*100 : 0;
+    chart.setOption({
+      animation:false, backgroundColor:'transparent',
+      textStyle:{fontFamily:'Barlow, Segoe UI, Arial, sans-serif', color:muted},
+      grid:{left:52,right:18,top:14,bottom: TOUCH ? 104 : 64},
+      tooltip:{trigger:'axis', showContent: !TOUCH, confine:true, backgroundColor:surface, borderColor:line, textStyle:{color:ink, fontFamily:'IBM Plex Mono, monospace', fontSize:12},
+        axisPointer:{type:'line', lineStyle:{color:muted, type:'dashed'}},
+        formatter: ps => {
+          if(!ps.length) return '';
+          const t = ps[0].axisValue, vals = valuesAt(t);
+          let html = '<b>'+fmtTime(t)+'</b>';
+          for(const v of vals){
+            const sw = '<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+colorOf(v.id)+';margin-right:6px"></span>';
+            const who = multi ? sw+escapeHtml(nameOf(v.id))+'  ' : '';
+            if(v.a==null){ html += '<br>'+who+'No readings'; continue; }
+            html += '<br>'+who+(multi? '' : 'Average ')+fmtPsi(v.a)+' psi'+
+              (multi ? ' <span style="color:'+muted+'">(L '+fmtPsi(v.l)+' · H '+fmtPsi(v.h)+')</span>'
+                     : '<br>High '+fmtPsi(v.h)+' · Low '+fmtPsi(v.l)+(v.n>1?'<br><span style="color:'+muted+'">'+v.n+' readings combined</span>':''));
+          }
+          const diffs = diffText(vals);
+          if(diffs.length) html += '<br><b>'+diffs.map(escapeHtml).join('<br>')+'</b>';
+          return html;
+        }},
+      xAxis:{type:'time', min:axis[0], max:axis[1],
+        ...(TOUCH ? {axisPointer:{handle:{show:true, size:30, margin:34, color:water}, label:{show:false}}} : {}),
+        axisLine:{lineStyle:{color:line}}, axisLabel:{color:muted, hideOverlap:true}, splitLine:{show:true, lineStyle:{color:line, opacity:.6}}},
+      yAxis:{type:'value', scale:true, name:'psi', nameTextStyle:{color:muted, align:'right'}, axisLabel:{color:muted, formatter:v=>v.toFixed(0)}, splitLine:{lineStyle:{color:line, opacity:.6}}},
+      dataZoom: keepZoom ? undefined : [
+        {type:'inside', xAxisIndex:0, filterMode:'none', start:pct(view[0]), end:pct(view[1]), zoomOnMouseWheel:true, moveOnMouseMove:true, moveOnMouseWheel:false, minValueSpan:2*60e3},
+        {type:'slider', xAxisIndex:0, filterMode:'none', start:pct(view[0]), end:pct(view[1]), height:22, bottom:12, showDataShadow:false,
+          borderColor:line, fillerColor:css('--band'), handleStyle:{color:water, borderColor:water}, moveHandleStyle:{color:water}, textStyle:{color:muted},
+          labelFormatter: v => fmtShort(v), minValueSpan:2*60e3}],
+      series
+    }, {replaceMerge: keepZoom ? ['series'] : ['series','dataZoom']});
+    if(keepZoom) chart.setOption({xAxis:{min:axis[0], max:axis[1]}});
+    stats(); renderDips(); renderLegend();
+  }
+  chart.on('datazoom', () => {
+    const dz = chart.getOption().dataZoom[0];
+    const span = axis[1]-axis[0];
+    view = [axis[0]+span*dz.start/100, axis[0]+span*dz.end/100];
+    clearTimeout(draw._t); draw._t = setTimeout(()=>draw(true), 60);
+  });
+  chart.getZr().on('dblclick', () => zoomTo(axis[0], axis[1]));
+  function zoomTo(t0,t1){
+    if(t0<axis[0] || t1>axis[1]) { axis=[Math.min(axis[0],t0), Math.max(axis[1],t1)]; }
+    view=[Math.max(axis[0],t0), Math.min(axis[1],t1)]; draw(false);
+  }
+  function setRange(h){
+    rangeH = h;
+    for(const b of document.querySelectorAll('#ranges button')) b.setAttribute('aria-pressed', String(+b.dataset.h===h));
+    const end = mode==='sample' ? latest() : Date.now();
+    axis = h ? [end-h*HOUR, end] : [earliest(), Math.max(end, latest())];
+    view = axis.slice();
+    findDips(); draw(false);
+  }
+
+  // ---------- controls ----------
+  document.getElementById('ranges').addEventListener('click', async e => {
+    const b = e.target.closest('button'); if(!b) return;
+    const h = +b.dataset.h;
+    if(mode==='live'){ try { setStatus('live','Loading…'); await ensureRange(h); lastOk=Date.now(); updateStatus(); } catch(err){ showBanner('<b>Couldn\'t load that range.</b> '+escapeHtml(err.message), true); setStatus('bad','Load failed'); } }
+    setRange(h);
+  });
+  $('resetZoom').addEventListener('click', () => zoomTo(axis[0], axis[1]));
+  const hlBtn = $('hlToggle');
+  hlBtn.setAttribute('aria-pressed', String(showHL));
+  hlBtn.addEventListener('click', () => { showHL = !showHL; store.set('hp_hl', showHL?'1':'0'); hlBtn.setAttribute('aria-pressed', String(showHL)); draw(true); });
+  const dlg = $('settings');
+  function openPanel(el){ el.hidden = false; try { el.scrollIntoView({behavior:'smooth', block:'start'}); } catch(e){ el.scrollIntoView(); } }
+  function closePanel(el){ el.hidden = true; }
+  $('openSettings').addEventListener('click', () => { $('setUrl').value=cfg.url; $('setId').value=cfg.id; $('setSecret').value=cfg.secret; $('setThr').value=cfg.thr; openPanel(dlg); });
+  $('cancelSet').addEventListener('click', () => closePanel(dlg));
+  $('forget').addEventListener('click', () => { for(const k of ['hp_url','hp_id','hp_secret','hp_hydrant','hp_hydrants']) store.del(k); cfg.url=cfg.id=cfg.secret=''; closePanel(dlg); clearInterval(refreshTimer); hideBanner(); setStatus('sample','Sample data'); $('openSettings').textContent='Connect to ArcGIS'; useSample(); });
+  $('setForm').addEventListener('submit', e => {
+    e.preventDefault();
+    cfg.url=$('setUrl').value.trim(); cfg.id=$('setId').value.trim(); cfg.secret=$('setSecret').value.trim();
+    cfg.thr = Math.max(1, parseFloat($('setThr').value)||3);
+    store.set('hp_thr', String(cfg.thr));
+    closePanel(dlg);
+    if(cfg.url && cfg.id && cfg.secret){ store.set('hp_url',cfg.url); store.set('hp_id',cfg.id); store.set('hp_secret',cfg.secret); $('openSettings').textContent='Settings'; connect(); }
+    else { findDips(); draw(true); }
+  });
+  window.addEventListener('resize', () => chart.resize());
+  const rethemed = () => { renderChips(); draw(true); };
+  try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', rethemed); } catch(e){}
+  new MutationObserver(rethemed).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
+
+  // ---------- downloads (CSV) ----------
+  // Inside Claude the page asks the platform to save the file (you confirm it);
+  // opened as a plain file, it falls back to the browser's own download.
+  const dlReady = (window.claude && typeof window.claude.use === 'function')
+    ? Promise.resolve().then(() => window.claude.use('downloads')).catch(() => null)
+    : Promise.resolve(null);
+  const p2 = n => String(n).padStart(2,'0');
+  const csvLocal = t => { const d=new Date(t); return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+' '+p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds()); };
+  const csvUtc = t => new Date(t).toISOString().slice(0,19).replace('T',' ');
+  const fileStamp = t => { const d=new Date(t); return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+'_'+p2(d.getHours())+p2(d.getMinutes()); };
+  const csvCell = v => { let s = String(v); if(/^[=+\-@]/.test(s)) s = "'"+s; return /[",\r\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
+  const safeName = s => String(s).replace(/[^A-Za-z0-9._-]+/g,'-').slice(0,40) || 'hydrant';
+  const tzName = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'local'; } catch(e){ return 'local'; } })();
+  const fmtNum = v => (v==null||isNaN(v)) ? '' : (+v).toFixed(1);
+
+  function fileName(kind, ids, t0, t1){
+    const who = ids.length<=3 ? ids.map(id=>safeName(nameOf(id))).join('_') : ids.length+'-hydrants';
+    return (mode==='sample'?'SAMPLE_':'')+'hydrant-'+kind+'_'+who+'_'+fileStamp(t0)+'_to_'+fileStamp(t1)+'.csv';
+  }
+  function countRows(ids, t0, t1){
+    let n = 0; for(const id of ids){ const T = ds(id).T; n += lowerBound(T, t1+1) - lowerBound(T, t0); } return n;
+  }
+  function readingsCsv(ids, t0, t1){
+    const out = ['hydrant_id,local_time ('+tzName+'),utc_time,psi_avg,psi_high,psi_low'];
+    for(const id of ids){
+      const d = ds(id), name = csvCell(nameOf(id));
+      for(let k = lowerBound(d.T, t0), e = lowerBound(d.T, t1+1); k < e; k++)
+        out.push(name+','+csvLocal(d.T[k])+','+csvUtc(d.T[k])+','+fmtNum(d.A[k])+','+fmtNum(d.H[k])+','+fmtNum(d.L[k]));
+    }
+    return out.join('\r\n')+'\r\n';
+  }
+  function dipsCsv(ids){
+    const list = [];
+    for(const id of ids) for(const d of ds(id).dips) if(d.end>=axis[0] && d.start<=axis[1]) list.push(d);
+    list.sort((a,b)=>a.start-b.start);
+    const out = ['hydrant_id,started_local ('+tzName+'),lowest_psi,lowest_time_local,drop_psi,lasted_seconds,normal_psi'];
+    for(const d of list) out.push(csvCell(nameOf(d.id))+','+csvLocal(d.start)+','+fmtNum(d.min)+','+csvLocal(d.minT)+','+fmtNum(d.base-d.min)+','+
+      Math.round(Math.max(10000, d.end-d.start+10000)/1000)+','+fmtNum(d.base));
+    return {text: out.join('\r\n')+'\r\n', n: list.length};
+  }
+  async function saveFile(name, text){
+    const api = await Promise.race([dlReady, new Promise(r => setTimeout(() => r(null), 2500))]);
+    if(api){
+      try { await api.save({filename: name, data: text}); return {ok:true}; }
+      catch(e){
+        const c = e && e.code;
+        if(c==='declined') return {ok:false, msg:'Download cancelled.'};
+        if(c==='rate_limited') return {ok:false, msg:'A download is already waiting for your OK. Finish that one first, then try again.'};
+        if(c==='host_unavailable') return {ok:false, msg:'This app can\'t save files. Open the chart in a web browser or on a computer to download.'};
+        if(c==='too_large') return {ok:false, msg:'That file is too large. Pick a shorter time or fewer hydrants.'};
+        // anything else: try the browser's own download below
+      }
+    }
+    try {
+      const url = URL.createObjectURL(new Blob([text], {type:'text/csv'}));
+      const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 10000);
+      return {ok:true};
+    } catch(e){ return {ok:false, msg:'This view can\'t save files. Open the chart in a web browser to download.'}; }
+  }
+
+  const dlDlg = $('dlDlg');
+  function dlChosen(){
+    const ids = [...$('dlHyd').querySelectorAll('input:checked')].map(i => i.value);
+    const all = $('dlForm').querySelector('input[name="dlRange"]:checked').value === 'all';
+    let t0 = all ? axis[0] : view[0], t1 = all ? axis[1] : view[1];
+    if(all && rangeH===0){ t0 = -Infinity; t1 = Infinity; }
+    return {ids, t0, t1, all};
+  }
+  function dlUpdate(){
+    const {ids, t0, t1} = dlChosen();
+    const n = countRows(ids, t0, t1);
+    $('dlCount').textContent = ids.length ? n.toLocaleString()+' readings'+(n>200000?' (a large file, may take a moment)':'') : 'Pick at least one hydrant.';
+    $('dlGo').disabled = !ids.length || !n;
+    $('dlMsg').textContent=''; $('dlMsg').className='dlmsg';
+  }
+  $('dlBtn').addEventListener('click', () => {
+    const box = $('dlHyd'); box.innerHTML='';
+    for(const id of selected){
+      const lab = document.createElement('label'); lab.className='opt';
+      const inp = document.createElement('input'); inp.type='checkbox'; inp.value=id; inp.checked=true;
+      const sw = document.createElement('span'); sw.className='sw-inline'; sw.style.background=colorOf(id); sw.style.marginRight='0';
+      const txt = document.createElement('span'); txt.className='mono'; txt.textContent=nameOf(id);
+      lab.append(inp, sw, txt); box.appendChild(lab);
+    }
+    $('dlViewTxt').textContent = 'What\'s on the chart now ('+fmtTime(view[0])+' – '+fmtTime(view[1])+')';
+    $('dlAllTxt').textContent = rangeH ? 'Everything in the '+(rangeH<48? rangeH+' hours' : Math.round(rangeH/24)+' days')+' loaded' : 'Everything loaded';
+    dlUpdate(); openPanel(dlDlg);
+  });
+  $('dlForm').addEventListener('change', dlUpdate);
+  $('dlCancel').addEventListener('click', () => closePanel(dlDlg));
+  $('dlForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const {ids, t0, t1} = dlChosen();
+    const msg = $('dlMsg'); msg.className='dlmsg'; msg.textContent='Preparing file…';
+    $('dlGo').disabled = true;
+    const lo = isFinite(t0) ? t0 : Math.min(...ids.map(id => ds(id).T[0] ?? Date.now()));
+    const hi = isFinite(t1) ? t1 : Math.max(...ids.map(id => { const T=ds(id).T; return T.length ? T[T.length-1] : Date.now(); }));
+    const res = await saveFile(fileName('pressure', ids, lo, hi), readingsCsv(ids, t0, t1));
+    $('dlGo').disabled = false;
+    if(res.ok){ msg.textContent = 'Done. Check your downloads.'; }
+    else { msg.textContent = res.msg; msg.className='dlmsg err'; }
+  });
+  $('dlDips').addEventListener('click', async () => {
+    const {text, n} = dipsCsv(selected);
+    if(!n){ showBanner('No dips in this time range to download.'); setTimeout(hideBanner, 4000); return; }
+    const res = await saveFile(fileName('dips', selected, axis[0], axis[1]), text);
+    if(!res.ok) { showBanner(escapeHtml(res.msg), true); setTimeout(hideBanner, 6000); }
+  });
+
+  // ---------- start ----------
+  cursorIdle();
+  if(cfg.url && cfg.id && cfg.secret){ $('openSettings').textContent='Settings'; useSample(); connect(); }
+  else { useSample(); showBanner('<b>Showing sample data.</b> Click <b>Connect to ArcGIS</b> and enter your read-only view and credentials to see your hydrants\' readings. Tap the hydrant chips to compare them.'); }
+})();
+</script>
+
+</html>
